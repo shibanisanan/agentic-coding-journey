@@ -8,9 +8,27 @@ from claude_agent_sdk import (
     AssistantMessage,
     TextBlock,
     ToolUseBlock,
-    ToolResultBlock,
     ResultMessage,
 )
+
+SAFE_GLOBALS = {
+    "__builtins__": {},
+    **{k: getattr(math, k) for k in dir(math) if not k.startswith("_")},
+}
+
+FAKE_PRICES = {
+    "AAPL": 195.30,
+    "GOOGL": 178.92,
+    "MSFT": 415.60,
+    "TSLA": 247.15,
+    "AMZN": 209.44,
+}
+
+MAX_ITERS = 20
+
+
+def text_result(text: str) -> dict:
+    return {"content": [{"type": "text", "text": text}]}
 
 
 @tool(
@@ -20,27 +38,11 @@ from claude_agent_sdk import (
     {"expression": str},
 )
 async def calculator(args):
-    """Execute a math expression in a restricted namespace."""
-    expression = args["expression"]
-    safe_globals = {
-        "__builtins__": {},
-        **{k: getattr(math, k) for k in dir(math) if not k.startswith("_")},
-    }
-    print(f"my calc got: {expression}")
     try:
-        result = str(eval(expression, safe_globals))
+        result = str(eval(args["expression"], SAFE_GLOBALS))
     except Exception as e:
         result = f"error: {e}"
-    return {"content": [{"type": "text", "text": result}]}
-
-
-FAKE_PRICES = {
-    "AAPL": 195.30,
-    "GOOGL": 178.92,
-    "MSFT": 415.60,
-    "TSLA": 247.15,
-    "AMZN": 209.44,
-}
+    return text_result(result)
 
 
 @tool(
@@ -51,12 +53,9 @@ FAKE_PRICES = {
 )
 async def lookup_ticker(args):
     symbol = args["symbol"].upper()
-    print(f"lookup_ticker got: {symbol}")
     if symbol in FAKE_PRICES:
-        result = f"{symbol}: ${FAKE_PRICES[symbol]:.2f}"
-    else:
-        result = f"error: unknown ticker '{symbol}'"
-    return {"content": [{"type": "text", "text": result}]}
+        return text_result(f"{symbol}: ${FAKE_PRICES[symbol]:.2f}")
+    return text_result(f"error: unknown ticker '{symbol}'")
 
 
 async def run_agent(user_question: str) -> str:
@@ -73,23 +72,22 @@ async def run_agent(user_question: str) -> str:
     )
 
     final_text_parts = []
-    iter_count = 0
+    iters = 0
 
     async for message in query(prompt=user_question, options=options):
         if isinstance(message, AssistantMessage):
-            iter_count += 1
-            print(f"\n--- iter {iter_count} ---")
+            iters += 1
+            if iters > MAX_ITERS:
+                print(f"[warn] reached MAX_ITERS ({MAX_ITERS}), stopping")
+                break
+            print(f"\n--- iter {iters} ---")
             for block in message.content:
                 if isinstance(block, TextBlock):
                     print(f"[text] {block.text}")
                     final_text_parts.append(block.text)
                 elif isinstance(block, ToolUseBlock):
                     print(f"[tool_use] {block.name}({block.input})")
-                elif isinstance(block, ToolResultBlock):
-                    # Tool result blocks can sometimes appear in assistant messages
-                    print(f"[tool_result] {block.content}")
         elif isinstance(message, ResultMessage):
-            # Final summary message at the end of the run
             if hasattr(message, "total_cost_usd") and message.total_cost_usd:
                 print(f"\n[cost] ${message.total_cost_usd:.4f}")
 
